@@ -439,7 +439,7 @@ services:
         max-file: "6"
 
   opensearch:
-    image: ${BASE_IMAGE_REGISTRY:-docker.io}/opensearchproject/opensearch:3.6.0
+    image: ${BASE_IMAGE_REGISTRY:-docker.io}/opensearchproject/opensearch:3.9.0
     restart: unless-stopped
     # OpenSearch is the search backend and is enabled by default. To run against
     # an external OpenSearch instance, set OPENSEARCH_HOST in your env and
@@ -709,7 +709,7 @@ services:
   # fully abused tool can only list containers. api_server talks to this over the
   # compose network via DOCKER_HOST; it never touches the raw socket itself.
   docker-socket-proxy:
-    image: tecnativa/docker-socket-proxy:0.3.0
+    image: tecnativa/docker-socket-proxy:v0.5.0
     restart: unless-stopped
     environment:
       - CONTAINERS=1
