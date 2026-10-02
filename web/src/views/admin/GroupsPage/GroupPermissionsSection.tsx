@@ -1,5 +1,6 @@
 "use client";
 
+import { IconLoader } from "@opal/loaders";
 import { Fragment } from "react";
 import { useTranslations } from "next-intl";
 import useSWR from "swr";
@@ -21,10 +22,9 @@ import {
   SvgFiles,
   SvgCreateAgent,
   SvgManageAgent,
-  SvgSimpleLoader,
 } from "@opal/icons";
 import type { IconFunctionComponent } from "@opal/types";
-import { Switch, Divider } from "@opal/components";
+import { InputSwitch, Divider } from "@opal/components";
 import Card from "@/refresh-components/cards/Card";
 import SimpleCollapsible from "@/refresh-components/SimpleCollapsible";
 import { errorHandlingFetcher } from "@/lib/fetcher";
@@ -86,7 +86,7 @@ function GroupPermissionsSection({
       />
       <SimpleCollapsible.Content>
         {isLoading || !registry ? (
-          <SvgSimpleLoader />
+          <IconLoader />
         ) : (
           <Card>
             {registry.map((entry, index) => {
@@ -106,7 +106,7 @@ function GroupPermissionsSection({
                     variant="section"
                     padding={1}
                     rightChildren={
-                      <Switch
+                      <InputSwitch
                         checked={isRowEnabled(entry)}
                         onCheckedChange={(checked: boolean) =>
                           handleToggle(entry, checked)

@@ -3,7 +3,7 @@
 import "@opal/components/tabs/styles.css";
 import React, { useRef, useState, useEffect, useMemo } from "react";
 import * as TabsPrimitive from "@radix-ui/react-tabs";
-import { mergeRefs } from "@opal/utils";
+import { cn, mergeRefs } from "@opal/utils";
 import {
   IconFunctionComponent,
   type Spacing,
@@ -21,6 +21,7 @@ import {
   usePillIndicator,
   useHorizontalScroll,
 } from "@opal/components/tabs/hooks";
+import { useOpalStrings } from "@opal/strings";
 
 /* =============================================================================
    TABS ROOT
@@ -73,6 +74,7 @@ function TabsList({
   const scrollArrowsRef = useRef<HTMLDivElement>(null);
   const rightChildrenRef = useRef<HTMLDivElement>(null);
   const [rightOffset, setRightOffset] = useState(0);
+  const strings = useOpalStrings();
   const { variant } = useTabsContext() ?? { variant: "contained" as const };
   const isPill = variant === "pill" || variant === "underline";
 
@@ -158,7 +160,7 @@ function TabsList({
             size="sm"
             icon={SvgChevronLeft}
             onClick={handleScrollLeft}
-            tooltip="Scroll tabs left"
+            tooltip={strings.scrollTabsLeft}
           />
           <Button
             disabled={!canScrollRight}
@@ -166,7 +168,7 @@ function TabsList({
             size="sm"
             icon={SvgChevronRight}
             onClick={handleScrollRight}
-            tooltip="Scroll tabs right"
+            tooltip={strings.scrollTabsRight}
           />
         </div>
       )}
@@ -228,6 +230,7 @@ function TabsTrigger({
   ...props
 }: TabsTriggerProps) {
   const { variant } = useTabsContext() ?? { variant: "contained" as const };
+  const strings = useOpalStrings();
 
   const inner = (
     <>
@@ -246,7 +249,7 @@ function TabsTrigger({
       {isLoading && (
         <span
           className="inline-block w-3 h-3 border-2 border-current border-t-transparent rounded-full animate-spin ms-1"
-          aria-label="Loading"
+          aria-label={strings.loading}
         />
       )}
     </>
@@ -293,11 +296,22 @@ interface TabsContentProps extends WithoutStyles<
 > {
   /** Additional inner padding, as a {@link Spacing} step (`N / 4` rem). @default 0 */
   padding?: Spacing;
+  /** Keep the panel mounted while inactive, hidden, so its state survives a tab switch. @default false */
+  keepMounted?: boolean;
 }
 
-function TabsContent({ padding, children, ...props }: TabsContentProps) {
+function TabsContent({
+  padding,
+  keepMounted = false,
+  children,
+  ...props
+}: TabsContentProps) {
   return (
-    <TabsPrimitive.Content {...props} className="w-full pt-4">
+    <TabsPrimitive.Content
+      {...props}
+      forceMount={keepMounted || undefined}
+      className={cn("w-full", keepMounted && "data-[state=inactive]:hidden")}
+    >
       {padding ? (
         <div style={{ padding: spacingToRem(padding) }}>{children}</div>
       ) : (
