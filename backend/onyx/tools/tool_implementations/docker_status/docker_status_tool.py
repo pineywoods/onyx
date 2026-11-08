@@ -78,8 +78,8 @@ class DockerStatusTool(Tool):
     @override
     def _run(
         self,
-        invocation: ToolInvocation,  # noqa: ARG002
-        context: ToolContext,  # noqa: ARG002
+        invocation: ToolInvocation,
+        context: ToolContext,
     ) -> ToolResult:
         base_url = os.environ.get("DOCKER_HOST", DEFAULT_DOCKER_HOST)
         client: docker.DockerClient | None = None
@@ -92,7 +92,9 @@ class DockerStatusTool(Tool):
             # grants CONTAINERS access).
             summaries = client.api.containers(all=False)
         except Exception as exc:
-            logger.error("DockerStatusTool failed to query Docker at %s: %s", base_url, exc)
+            logger.error(
+                "DockerStatusTool failed to query Docker at %s: %s", base_url, exc
+            )
             return ToolResult(
                 content=f"Unable to query the Docker daemon at {base_url}: {exc}",
                 is_error=True,
@@ -111,6 +113,8 @@ class DockerStatusTool(Tool):
             image = summary.get("Image", "<unknown>")
             status = summary.get("Status", summary.get("State", ""))
             ports = _format_ports(summary.get("Ports", []))
-            lines.append(f"- {name} | image: {image} | status: {status} | ports: {ports}")
+            lines.append(
+                f"- {name} | image: {image} | status: {status} | ports: {ports}"
+            )
 
         return ToolResult(content="\n".join(lines))

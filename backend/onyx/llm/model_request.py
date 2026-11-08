@@ -126,6 +126,10 @@ def serialize_request(
             )
         else:
             messages.append(format_provider_message(message))
+    if config.model_provider in _SELF_HOSTED_MODEL_PROVIDERS:
+        messages, cacheable_prefix = _merge_leading_system_messages(
+            messages, cacheable_prefix
+        )
     if model_needs_formatting_reenabled(config.model_name, config.deployment_name):
         for index, message in enumerate(messages):
             if isinstance(message, SystemMessage):
@@ -134,6 +138,44 @@ def serialize_request(
                 )
                 break
     return messages, cacheable_prefix
+
+
+# Providers that serve open-weight models through the model's own chat template.
+_SELF_HOSTED_MODEL_PROVIDERS = frozenset(
+    {
+        LlmProviderNames.LITELLM_PROXY,
+        LlmProviderNames.OPENAI_COMPATIBLE,
+        LlmProviderNames.OLLAMA,
+        LlmProviderNames.OLLAMA_CHAT,
+        LlmProviderNames.LM_STUDIO,
+    }
+)
+
+
+def _merge_leading_system_messages(
+    messages: list[ChatCompletionMessage], cacheable_prefix: int
+) -> tuple[list[ChatCompletionMessage], int]:
+    """Send the leading system messages as one message.
+
+    The chat templates of many open-weight models (Qwen, for example) reject a
+    system message that is not the first message.
+    """
+    leading = 0
+    while leading < len(messages) and isinstance(messages[leading], SystemMessage):
+        leading += 1
+    if leading < 2:
+        return messages, cacheable_prefix
+    system_messages = [
+        message for message in messages[:leading] if isinstance(message, SystemMessage)
+    ]
+    merged = SystemMessage(
+        content="\n\n".join(message.content for message in system_messages)
+    )
+    # The merged message is cacheable only when all of its parts were.
+    merged_prefix = (
+        cacheable_prefix - (leading - 1) if cacheable_prefix >= leading else 0
+    )
+    return [merged, *messages[leading:]], merged_prefix
 
 
 def format_provider_message(message: app.Message) -> ChatCompletionMessage:

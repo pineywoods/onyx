@@ -15,8 +15,7 @@ from onyx.chat.citation_utils import (
     message_citation_sources,
     strip_rendered_citation_links,
 )
-from onyx.configs.constants import DocumentSource
-from onyx.configs.constants import MessageType
+from onyx.configs.constants import DocumentSource, MessageType
 from onyx.context.search.models import SearchDoc
 from onyx.deep_research.models import ResearchAgentCallResult
 from onyx.llm.models import AssistantMessage, TextContent, ToolResultMessage
@@ -511,9 +510,7 @@ class TestStripRenderedCitationLinks:
 
     def test_multiple_rendered_citations(self) -> None:
         text = "High 91F [[1]](https://a.com) and low 75F [[2]](https://b.com)."
-        assert (
-            strip_rendered_citation_links(text) == "High 91F [1] and low 75F [2]."
-        )
+        assert strip_rendered_citation_links(text) == "High 91F [1] and low 75F [2]."
 
     def test_url_with_path_and_query(self) -> None:
         text = "Forecast [[5]](https://wu.com/hourly/us/tx/granbury/date/2026-6-11)."
