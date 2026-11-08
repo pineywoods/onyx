@@ -6,17 +6,20 @@ in text to use the smallest possible numbers while respecting existing mappings.
 """
 
 from datetime import datetime
+from unittest.mock import MagicMock
 
-from onyx.chat.citation_processor import CitationMapping
-from onyx.chat.citation_processor import DynamicCitationProcessor
-from onyx.chat.citation_utils import collapse_citations
-from onyx.chat.citation_utils import strip_rendered_citation_links
-from onyx.chat.llm_step import _OLLAMA_HISTORY_MESSAGE_FORMATTER
-from onyx.chat.models import ChatMessageSimple
-from onyx.chat.models import ToolCallSimple
+from onyx.chat.chat_utils import capture_chat_history
+from onyx.chat.citation_processor import CitationMapping, DynamicCitationProcessor
+from onyx.chat.citation_utils import (
+    collapse_citations,
+    message_citation_sources,
+    strip_rendered_citation_links,
+)
 from onyx.configs.constants import DocumentSource
 from onyx.configs.constants import MessageType
 from onyx.context.search.models import SearchDoc
+from onyx.deep_research.models import ResearchAgentCallResult
+from onyx.llm.models import AssistantMessage, TextContent, ToolResultMessage
 
 # ============================================================================
 # Helper Functions
@@ -572,32 +575,43 @@ class TestStripRenderedCitationLinks:
         assert out.count(link) == 2  # duplicated link == malformed/nested citation
 
 
-class TestOllamaFormatterStripsCitations:
-    """The Ollama assistant formatter's tool-call branch must normalize citations.
+class TestLegacyHistoryReplayStripsCitations:
+    """Legacy assistant messages replay message.message, which holds rendered links."""
 
-    _OllamaHistoryMessageFormatter.format_assistant_message builds content directly
-    from msg.message when the turn carries tool calls, bypassing the default
-    formatter. Without stripping, replayed Ollama turns that mix tool calls with
-    cited answers would still trigger the nested-citation bug.
-    """
+    def test_legacy_assistant_message_replays_bare_markers(self) -> None:
+        message = MagicMock()
+        message.id = 7
+        message.message_type = MessageType.ASSISTANT
+        message.response_status = None
+        message.message = "Answer [[1]](https://example.com/doc)."
+        message.token_count = 5
+        message.tool_calls = []
+        message.files = []
+        message.is_clarification = False
 
-    def test_tool_call_branch_strips_rendered_citations(self) -> None:
-        msg = ChatMessageSimple(
-            message="Answer [[1]](https://example.com/doc).",
-            token_count=0,
-            message_type=MessageType.ASSISTANT,
-            tool_calls=[
-                ToolCallSimple(
-                    tool_call_id="call_1",
-                    tool_name="search",
-                    tool_arguments={"query": "weather"},
-                )
-            ],
+        history = capture_chat_history(
+            messages=[message], tool_names={}, token_counter=len
         )
 
-        result = _OLLAMA_HISTORY_MESSAGE_FORMATTER.format_assistant_message(msg)
+        replayed = history[0].response_messages[-1]
+        assert isinstance(replayed, AssistantMessage)
+        text = "".join(
+            part.text for part in replayed.content if isinstance(part, TextContent)
+        )
+        assert text == "Answer [1]."
 
-        assert result.content is not None
-        assert "Answer [1]." in result.content
-        assert "[[1]]" not in result.content
-        assert "https://example.com/doc" not in result.content
+
+def test_research_results_restore_sources_and_reserve_citation_numbers() -> None:
+    document = create_test_search_doc()
+    result = ToolResultMessage(
+        tool_call_id="research",
+        tool_name="research_agent",
+        content="Report [4]",
+        details=ResearchAgentCallResult(
+            intermediate_report="Report [4]", citation_mapping={4: document}
+        ),
+    )
+    processor = DynamicCitationProcessor()
+    processor.update_citation_mapping(message_citation_sources(result))
+    assert processor.citation_to_doc == {4: document}
+    assert processor.get_next_citation_number() == 5

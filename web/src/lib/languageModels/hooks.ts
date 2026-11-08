@@ -1,8 +1,9 @@
 "use client";
 
+import { usePathname } from "@opal/navigation";
 import { useCallback, useMemo, useRef, useState } from "react";
-import { usePathname } from "next/navigation";
-import useSWR from "swr";
+import { useTranslations } from "next-intl";
+import useSWR, { type KeyedMutator } from "swr";
 import { errorHandlingFetcher } from "@/lib/fetcher";
 import { SWR_KEYS } from "@/lib/swr-keys";
 import { isAuthPath } from "@/lib/auth/paths";
@@ -16,12 +17,40 @@ import {
   WellKnownLLMProviderDescriptor,
 } from "@/lib/languageModels/types";
 import type {
+  DefaultModel,
   CustomProviderOption,
   DefaultLlmReference,
   LlmDefaults,
   ModelConfigurationPage,
   ModelPaging,
 } from "@/lib/languageModels/types";
+
+export function useDecisionModel() {
+  const t = useTranslations("admin.decisionModels.decisionModel");
+  const { data, error, mutate } = useSWR<
+    {
+      model: DefaultModel | null;
+      providers: RawLLMProviderView[];
+      supported_providers: string[];
+    },
+    Error
+  >(SWR_KEYS.decisionModel, errorHandlingFetcher);
+  const openAiDecisionName = t("openAiDecisionsModelName");
+  const providers = useMemo(
+    () =>
+      data
+        ? enrichDecisionViews(data.providers, openAiDecisionName)
+        : undefined,
+    [data, openAiDecisionName]
+  );
+  return {
+    model: data?.model ?? null,
+    providers,
+    supportedProviders: data?.supported_providers ?? [],
+    error,
+    refetch: mutate,
+  };
+}
 
 // ---------------------------------------------------------------------------
 // Raw API shapes — local to this module, never exposed to consumers.
@@ -60,23 +89,32 @@ type SearchWindows = {
   nextOffsets: Record<number, number | null>;
 };
 
+/** What model paging reads off a listed provider, admin view or descriptor. */
+type PageableProvider = {
+  id: number;
+  model_configurations: RawModelConfiguration[];
+  next_model_configuration_offset?: number | null;
+};
+
 // ---------------------------------------------------------------------------
 // Model paging helpers
 // ---------------------------------------------------------------------------
 
 /** True while the listing holds only part of the provider's models. */
-function hasUnloadedModels(provider: RawLLMProviderDescriptor): boolean {
+function hasUnloadedModels(provider: PageableProvider): boolean {
   return provider.next_model_configuration_offset != null;
 }
 
 function fetchModelConfigurationPage(
   providerId: number,
   agentId: number | undefined,
-  params: ModelPageParams
+  params: ModelPageParams,
+  flowType?: "chat"
 ): Promise<RawModelConfigurationPage> {
   const search = new URLSearchParams({ offset: String(params.offset) });
   if (params.query !== undefined) search.set("query", params.query);
   if (agentId !== undefined) search.set("persona_id", String(agentId));
+  if (flowType !== undefined) search.set("flow_type", flowType);
   return errorHandlingFetcher<RawModelConfigurationPage>(
     `${SWR_KEYS.llmProviderModels(providerId)}?${search}`
   );
@@ -84,12 +122,12 @@ function fetchModelConfigurationPage(
 
 /** The listing with one provider's page appended, deduplicated by id. Only
  *  an offset page moves the provider's next offset. */
-function mergeModelConfigurationPage(
-  response: LLMProviderResponse<RawLLMProviderDescriptor>,
+function mergeModelConfigurationPage<P extends PageableProvider>(
+  response: LLMProviderResponse<P>,
   providerId: number,
   page: RawModelConfigurationPage,
   params: ModelPageParams
-): LLMProviderResponse<RawLLMProviderDescriptor> {
+): LLMProviderResponse<P> {
   const provider = response.providers.find((p) => p.id === providerId);
   if (!provider) return response;
   const loadedIds = new Set(provider.model_configurations.map((mc) => mc.id));
@@ -104,7 +142,7 @@ function mergeModelConfigurationPage(
   ) {
     return response;
   }
-  const merged: RawLLMProviderDescriptor = {
+  const merged: P = {
     ...provider,
     model_configurations: [...provider.model_configurations, ...added],
     next_model_configuration_offset: nextOffset,
@@ -115,83 +153,17 @@ function mergeModelConfigurationPage(
   };
 }
 
-// ---------------------------------------------------------------------------
-// Enrichment — private helpers
-// ---------------------------------------------------------------------------
-
-function enrichModelConfiguration(
-  mc: RawModelConfiguration
-): ModelConfiguration {
-  return {
-    ...mc,
-    effectiveDisplayName: mc.custom_display_name || mc.display_name || mc.name,
-  };
-}
-
-function enrichDescriptors(
-  providers: RawLLMProviderDescriptor[]
-): LLMProviderDescriptor[] {
-  return providers.map((p) => ({
-    ...p,
-    model_configurations: p.model_configurations.map(enrichModelConfiguration),
-  }));
-}
-
-function enrichViews(providers: RawLLMProviderView[]): LLMProviderView[] {
-  return providers.map((p) => ({
-    ...p,
-    model_configurations: p.model_configurations.map(enrichModelConfiguration),
-  }));
-}
-
-// ---------------------------------------------------------------------------
-
 /**
- * The user-scoped provider request behind the public list hooks. Private:
- * callers pick a named hook below so the list they get is in the name.
- *
- * Hits the **non-admin** endpoints which return `LLMProviderDescriptor`
- * (no `id` or sensitive fields like `api_key`):
- * - No `agentId` → `GET /api/llm/provider`, all public providers plus
- *   restricted providers the user can access via group membership.
- * - With `agentId` → `GET /api/llm/persona/{agentId}/providers`, providers
- *   scoped to that agent, respecting RBAC restrictions.
- *
- * The backend wraps the provider list in an `LLMProviderResponse` envelope
- * that also carries the global defaults; those are exposed as returned.
+ * The `ModelPaging` over a cached provider listing: pages and server searches
+ * merge into that listing through `mutate`, so every reader of it sees the
+ * new models. `agentId` scopes the page requests like the listing itself.
  */
-function useLanguageModelsRequest(agentId?: number) {
-  // No chat on /auth/* routes, where an unauthenticated caller would 403.
-  const onAuthPath = isAuthPath(usePathname());
-  const url = onAuthPath
-    ? null
-    : agentId !== undefined
-      ? SWR_KEYS.llmProvidersForAgent(agentId)
-      : SWR_KEYS.llmProviders;
-
-  // `revalidateIfStale` is intentionally left at its default (true), unlike
-  // `useAdminLanguageModels` below. Admin edits call `refreshLlmProviderCaches`,
-  // but agent-scoped keys are orphaned when that runs, so `mutate` on them
-  // is a no-op. Mount-time revalidation picks up the edits on next nav.
-  // `dedupingInterval: 60000` keeps this off the hot path.
-  const {
-    data: raw,
-    error,
-    mutate,
-  } = useSWR<LLMProviderResponse<RawLLMProviderDescriptor>>(
-    url,
-    errorHandlingFetcher,
-    {
-      revalidateOnFocus: false,
-      dedupingInterval: 60000,
-    }
-  );
-
-  const data = useMemo(
-    () => (raw ? { ...raw, providers: enrichDescriptors(raw.providers) } : raw),
-    [raw]
-  );
-
+function useModelPaging<P extends PageableProvider>(
+  raw: LLMProviderResponse<P> | undefined,
+  mutate: KeyedMutator<LLMProviderResponse<P>>,
+  agentId?: number,
+  flowType?: "chat"
+): ModelPaging {
   // One page request at a time, later calls are dropped: a scroll burst or
   // keystroke storm must not fan out into parallel fetches.
   const pageInFlightRef = useRef(false);
@@ -208,7 +180,8 @@ function useLanguageModelsRequest(agentId?: number) {
         const page = await fetchModelConfigurationPage(
           providerId,
           agentId,
-          params
+          params,
+          flowType
         );
         await mutate(
           (current) =>
@@ -222,7 +195,7 @@ function useLanguageModelsRequest(agentId?: number) {
         setIsLoadingPage(false);
       }
     },
-    [agentId, mutate]
+    [agentId, flowType, mutate]
   );
 
   const truncatedProviders = useMemo(
@@ -232,7 +205,7 @@ function useLanguageModelsRequest(agentId?: number) {
   const [searchWindows, setSearchWindows] = useState<SearchWindows | null>(
     null
   );
-  const modelPaging = useMemo<ModelPaging>(
+  return useMemo<ModelPaging>(
     () => ({
       hasMore: truncatedProviders.length > 0,
       isLoading: isLoadingPage,
@@ -243,10 +216,11 @@ function useLanguageModelsRequest(agentId?: number) {
             : providerIds
                 .map((id) => truncatedProviders.find((p) => p.id === id))
                 .find((p) => p !== undefined);
-        if (provider?.next_model_configuration_offset == null) return;
+        if (provider?.next_model_configuration_offset == null) return false;
         await applyModelPage(provider.id, {
           offset: provider.next_model_configuration_offset,
         });
+        return true;
       },
       search: async (query: string) => {
         const nextOffsets: Record<number, number | null> = {};
@@ -284,11 +258,111 @@ function useLanguageModelsRequest(agentId?: number) {
     }),
     [truncatedProviders, isLoadingPage, applyModelPage, searchWindows]
   );
+}
+
+// ---------------------------------------------------------------------------
+// Enrichment, private helpers
+// ---------------------------------------------------------------------------
+
+function enrichModelConfiguration(
+  mc: RawModelConfiguration
+): ModelConfiguration {
+  return {
+    ...mc,
+    effectiveDisplayName: mc.custom_display_name || mc.display_name || mc.name,
+  };
+}
+
+function enrichDescriptors(
+  providers: RawLLMProviderDescriptor[]
+): LLMProviderDescriptor[] {
+  return providers.map((p) => ({
+    ...p,
+    model_configurations: p.model_configurations.map(enrichModelConfiguration),
+  }));
+}
+
+function enrichViews(providers: RawLLMProviderView[]): LLMProviderView[] {
+  return providers.map((p) => ({
+    ...p,
+    model_configurations: p.model_configurations.map(enrichModelConfiguration),
+  }));
+}
+
+function enrichDecisionViews(
+  providers: RawLLMProviderView[],
+  openAiDecisionName: string
+): LLMProviderView[] {
+  return providers.map((provider) => ({
+    ...provider,
+    model_configurations: provider.model_configurations.map((model) => {
+      const enriched = enrichModelConfiguration(model);
+      return provider.provider === LLMProviderName.OPENAI &&
+        model.name === "gpt-6-luna" &&
+        !model.custom_display_name
+        ? {
+            ...enriched,
+            effectiveDisplayName: openAiDecisionName,
+          }
+        : enriched;
+    }),
+  }));
+}
+
+// ---------------------------------------------------------------------------
+
+/**
+ * The user-scoped provider request behind the public list hooks. Private:
+ * callers pick a named hook below so the list they get is in the name.
+ *
+ * Hits the **non-admin** endpoints which return `LLMProviderDescriptor`
+ * (no `id` or sensitive fields like `api_key`):
+ * - No `agentId` → `GET /api/llm/provider`, all public providers plus
+ *   restricted providers the user can access via group membership.
+ * - With `agentId` → `GET /api/llm/persona/{agentId}/providers`, providers
+ *   scoped to that agent, respecting RBAC restrictions.
+ *
+ * The backend wraps the provider list in an `LLMProviderResponse` envelope
+ * that also carries the global defaults. Those are exposed as returned.
+ */
+function useLanguageModelsRequest(agentId?: number) {
+  // No chat on /auth/* routes, where an unauthenticated caller would 403.
+  const onAuthPath = isAuthPath(usePathname());
+  const url = onAuthPath
+    ? null
+    : agentId !== undefined
+      ? SWR_KEYS.llmProvidersForAgent(agentId)
+      : SWR_KEYS.llmProviders;
+
+  // `revalidateIfStale` is intentionally left at its default (true), unlike
+  // `useAdminLanguageModels` below. Admin edits call `refreshLlmProviderCaches`,
+  // but agent-scoped keys are orphaned when that runs, so `mutate` on them
+  // is a no-op. Mount-time revalidation picks up the edits on next nav.
+  // `dedupingInterval: 60000` keeps this off the hot path.
+  const {
+    data: raw,
+    error,
+    mutate,
+  } = useSWR<LLMProviderResponse<RawLLMProviderDescriptor>>(
+    url,
+    errorHandlingFetcher,
+    {
+      revalidateOnFocus: false,
+      dedupingInterval: 60000,
+    }
+  );
+
+  const data = useMemo(
+    () => (raw ? { ...raw, providers: enrichDescriptors(raw.providers) } : raw),
+    [raw]
+  );
+  const modelPaging = useModelPaging(raw, mutate, agentId, "chat");
 
   return {
     llmProviders: data?.providers,
     defaultText: data?.default_text ?? null,
     defaultVision: data?.default_vision ?? null,
+    defaultSearchSelection: data?.default_search_selection ?? null,
     defaultChatNaming: data?.default_chat_naming ?? null,
     defaultCraft: data?.default_craft ?? null,
     isLoading: !error && !data,
@@ -363,9 +437,15 @@ export function useLanguageModelsForCurrentAgent() {
  * or need to display admin-only metadata. **Do not use in user-facing UI**
  * — use `useLanguageModels` instead.
  *
+ * Pass `revalidateIfStale` on pages whose providers other pages can delete
+ * (Voice removes linked Zoom providers), so a cached list refetches on mount.
+ *
  * @returns
- * - `llmProviders` — The array of full provider views, or `undefined`
- *    while loading.
+ * - `llmProviders`: Provider views carrying only each provider's first page
+ *    of models (see `next_model_configuration_offset`), or `undefined` while
+ *    loading. Edit flows load the whole provider through `useAdminLanguageModel`.
+ * - `modelPaging`: pages and searches the rest into `llmProviders`, for the
+ *    admin model pickers.
  * - `defaultText` — The global default text model.
  * - `defaultVision` — The global default vision model.
  * - `defaultCraft`: the admin-configured default Craft model, or `null` if
@@ -374,17 +454,19 @@ export function useLanguageModelsForCurrentAgent() {
  * - `error` — The SWR error object, if any.
  * - `refetch` — SWR `mutate` function to trigger a revalidation.
  */
-export function useAdminLanguageModels() {
+export function useAdminLanguageModels({
+  revalidateIfStale = false,
+}: { revalidateIfStale?: boolean } = {}) {
   const {
     data: raw,
     error,
     mutate,
   } = useSWR<LLMProviderResponse<RawLLMProviderView>>(
-    SWR_KEYS.adminLlmProviders,
+    SWR_KEYS.adminLlmProvidersPaged,
     errorHandlingFetcher,
     {
       revalidateOnFocus: false,
-      revalidateIfStale: false,
+      revalidateIfStale,
       dedupingInterval: 60000,
     }
   );
@@ -393,17 +475,41 @@ export function useAdminLanguageModels() {
     () => (raw ? { ...raw, providers: enrichViews(raw.providers) } : raw),
     [raw]
   );
+  const modelPaging = useModelPaging(raw, mutate);
 
   return {
     llmProviders: data?.providers,
     defaultText: data?.default_text ?? null,
     defaultVision: data?.default_vision ?? null,
+    defaultSearchSelection: data?.default_search_selection ?? null,
     defaultChatNaming: data?.default_chat_naming ?? null,
     defaultCraft: data?.default_craft ?? null,
     isLoading: !error && !data,
     error,
+    modelPaging,
     refetch: mutate,
   };
+}
+
+/** One provider with every model, for the edit modals whose PUT replaces
+ *  the model list. */
+export function useAdminLanguageModel(providerId: number | null) {
+  const {
+    data: raw,
+    error,
+    isLoading,
+  } = useSWR<RawLLMProviderView>(
+    providerId === null ? null : SWR_KEYS.adminLlmProvider(providerId),
+    errorHandlingFetcher,
+    { revalidateOnFocus: false }
+  );
+
+  const llmProvider = useMemo(
+    () => (raw ? enrichViews([raw])[0] : undefined),
+    [raw]
+  );
+
+  return { llmProvider, isLoading, error };
 }
 
 /**
@@ -419,7 +525,7 @@ export function useAdminLanguageModels() {
  * @param providerName - The provider's API endpoint name (e.g. "openai", "anthropic").
  *   Pass `null` to suppress the request.
  */
-export function useWellKnownLLMProvider(providerName: LLMProviderName) {
+export function useWellKnownLLMProvider(providerName: string) {
   const {
     data: raw,
     error,

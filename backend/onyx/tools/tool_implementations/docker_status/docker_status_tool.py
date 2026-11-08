@@ -4,12 +4,10 @@ from typing import Any
 import docker
 from typing_extensions import override
 
-from onyx.chat.emitter import Emitter
-from onyx.server.query_and_chat.placement import Placement
-from onyx.server.query_and_chat.streaming_models import DockerStatusStart
-from onyx.server.query_and_chat.streaming_models import Packet
+from onyx.agents.tools import ToolInvocation
+from onyx.llm.models import ToolDefinition, ToolResult
 from onyx.tools.interface import Tool
-from onyx.tools.models import ToolResponse
+from onyx.tools.models import ToolContext
 from onyx.utils.logger import setup_logger
 
 logger = setup_logger()
@@ -37,7 +35,7 @@ def _format_ports(ports: list[dict[str, Any]]) -> str:
     return ", ".join(rendered) if rendered else "-"
 
 
-class DockerStatusTool(Tool[None]):
+class DockerStatusTool(Tool):
     NAME = "list_docker_containers"
     DISPLAY_NAME = "Docker Status"
     DESCRIPTION = (
@@ -46,8 +44,7 @@ class DockerStatusTool(Tool[None]):
         "user asks what containers or services are running."
     )
 
-    def __init__(self, tool_id: int, emitter: Emitter) -> None:
-        super().__init__(emitter=emitter)
+    def __init__(self, tool_id: int) -> None:
         self._id = tool_id
 
     @property
@@ -66,31 +63,24 @@ class DockerStatusTool(Tool[None]):
     def display_name(self) -> str:
         return self.DISPLAY_NAME
 
-    def tool_definition(self) -> dict:
-        return {
-            "type": "function",
-            "function": {
-                "name": self.name,
-                "description": self.description,
-                "parameters": {
-                    "type": "object",
-                    "properties": {},
-                    "required": [],
-                },
+    @override
+    def tool_definition(self) -> ToolDefinition:
+        return ToolDefinition(
+            name=self.name,
+            description=self.description,
+            parameters={
+                "type": "object",
+                "properties": {},
+                "required": [],
             },
-        }
+        )
 
     @override
-    def emit_start(self, placement: Placement) -> None:
-        self.emitter.emit(Packet(placement=placement, obj=DockerStatusStart()))
-
-    @override
-    def run(
+    def _run(
         self,
-        placement: Placement,  # noqa: ARG002
-        override_kwargs: None,  # noqa: ARG002
-        **llm_kwargs: Any,  # noqa: ARG002
-    ) -> ToolResponse:
+        invocation: ToolInvocation,  # noqa: ARG002
+        context: ToolContext,  # noqa: ARG002
+    ) -> ToolResult:
         base_url = os.environ.get("DOCKER_HOST", DEFAULT_DOCKER_HOST)
         client: docker.DockerClient | None = None
         try:
@@ -103,21 +93,16 @@ class DockerStatusTool(Tool[None]):
             summaries = client.api.containers(all=False)
         except Exception as exc:
             logger.error("DockerStatusTool failed to query Docker at %s: %s", base_url, exc)
-            return ToolResponse(
-                rich_response=None,
-                llm_facing_response=(
-                    f"Unable to query the Docker daemon at {base_url}: {exc}"
-                ),
+            return ToolResult(
+                content=f"Unable to query the Docker daemon at {base_url}: {exc}",
+                is_error=True,
             )
         finally:
             if client is not None:
                 client.close()
 
         if not summaries:
-            return ToolResponse(
-                rich_response=None,
-                llm_facing_response="No running Docker containers were found.",
-            )
+            return ToolResult(content="No running Docker containers were found.")
 
         lines = [f"{len(summaries)} running container(s):"]
         for summary in summaries:
@@ -128,7 +113,4 @@ class DockerStatusTool(Tool[None]):
             ports = _format_ports(summary.get("Ports", []))
             lines.append(f"- {name} | image: {image} | status: {status} | ports: {ports}")
 
-        return ToolResponse(
-            rich_response=None,
-            llm_facing_response="\n".join(lines),
-        )
+        return ToolResult(content="\n".join(lines))

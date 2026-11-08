@@ -11,8 +11,10 @@ from sqlalchemy.orm import Session, selectinload
 from ee.onyx.db.cc_pair_data_access import (
     add_cc_pair_data_access__no_commit,
     apply_group_cc_pair_change_to_data_access__no_commit,
+    assert_restricted_cc_pairs_keep_a_group,
+    fetch_cc_pair_ids_with_data_access,
     fetch_data_access_cc_pair_ids_for_user_group,
-    fetch_private_cc_pair_ids,
+    lock_cc_pairs_for_data_access__no_commit,
     remove_cc_pair_data_access__no_commit,
 )
 from ee.onyx.server.user_group.models import (
@@ -60,7 +62,7 @@ from onyx.db.models import (
     Persona,
     Persona__User,
     Persona__UserGroup,
-    TokenRateLimit__UserGroup,
+    TokenRateLimit,
     User,
     User__UserGroup,
     UserGroup,
@@ -176,19 +178,14 @@ def _handle_owned_personas_for_group_deletion__no_commit(
         persona.owner_group_id = None
 
 
-def _cleanup_token_rate_limit__user_group_relationships__no_commit(
+def _delete_token_rate_limits_for_group__no_commit(
     db_session: Session, user_group_id: int
 ) -> None:
-    """NOTE: does not commit the transaction."""
-    token_rate_limit__user_group_relationships = db_session.scalars(
-        select(TokenRateLimit__UserGroup).where(
-            TokenRateLimit__UserGroup.user_group_id == user_group_id
-        )
-    ).all()
-    for (
-        token_rate_limit__user_group_relationship
-    ) in token_rate_limit__user_group_relationships:
-        db_session.delete(token_rate_limit__user_group_relationship)
+    """A group marked for deletion stops limiting its members at once; the FK
+    cascade would only remove its limits when the row itself goes."""
+    db_session.execute(
+        delete(TokenRateLimit).where(TokenRateLimit.user_group_id == user_group_id)
+    )
 
 
 def _cleanup_user_group__cc_pair_relationships__no_commit(
@@ -1024,9 +1021,9 @@ def set_user_group_data_access_cc_pairs(
     user_group_id: int,
     cc_pair_ids: set[int],
 ) -> set[int]:
-    """Sets the PRIVATE pairs whose documents the group's members may read.
-    Every added pair must be one the user may edit. Current pairs the user
-    cannot edit stay. Returns the group's data-access pair ids."""
+    """Sets the PRIVATE and SYNC_RESTRICTED pairs whose documents the group's
+    members may read. Every added pair must be one the user may edit. Current
+    pairs the user cannot edit stay. Returns the group's data-access pair ids."""
     assert_manages_group(user, db_session, group_id=user_group_id)
 
     db_user_group = fetch_user_group(db_session, user_group_id)
@@ -1064,28 +1061,32 @@ def set_user_group_data_access_cc_pairs(
             OnyxErrorCode.INSUFFICIENT_PERMISSIONS,
             "You can only change data access of connectors you can edit.",
         )
-    if non_private_ids := added_cc_pair_ids - fetch_private_cc_pair_ids(
+    if invalid_ids := added_cc_pair_ids - fetch_cc_pair_ids_with_data_access(
         db_session, added_cc_pair_ids
     ):
         raise OnyxError(
             OnyxErrorCode.INVALID_INPUT,
-            f"Data access can only be set on private connectors: {sorted(non_private_ids)}",
+            "Data access can only be set on private or restricted connectors: "
+            f"{sorted(invalid_ids)}",
         )
 
+    lock_cc_pairs_for_data_access__no_commit(db_session, removed_cc_pair_ids)
     add_cc_pair_data_access__no_commit(
         db_session, cc_pair_ids=added_cc_pair_ids, user_group_ids=[user_group_id]
     )
     remove_cc_pair_data_access__no_commit(
         db_session, cc_pair_ids=removed_cc_pair_ids, user_group_ids=[user_group_id]
     )
+    assert_restricted_cc_pairs_keep_a_group(db_session, removed_cc_pair_ids)
     mark_cc_pair_documents_for_sync__no_commit(db_session, changed_cc_pair_ids)
     db_session.commit()
     return final_cc_pair_ids
 
 
-def _set_group_manager__no_commit(
+def set_group_manager__no_commit(
     db_session: Session, *, user_id: UUID, group_id: int, is_manager: bool
 ) -> None:
+    """Set manager status for an existing group member without committing."""
     edge = db_session.scalar(
         select(User__UserGroup).where(
             User__UserGroup.user_id == user_id,
@@ -1098,22 +1099,6 @@ def _set_group_manager__no_commit(
     # Refresh the affected user's cached is_group_manager flag; a pure manager flip
     # (no membership change) otherwise leaves the route-gate flag stale.
     recompute_user_permissions__no_commit([user_id], db_session)
-
-
-def make_group_manager(db_session: Session, user_id: UUID, group_id: int) -> None:
-    """Flip is_manager=true on the (user, group) edge. The row must already exist —
-    a manager is always a member — else ValueError. Idempotent. Does NOT commit."""
-    _set_group_manager__no_commit(
-        db_session, user_id=user_id, group_id=group_id, is_manager=True
-    )
-
-
-def revoke_group_manager(db_session: Session, user_id: UUID, group_id: int) -> None:
-    """Flip is_manager=false on the (user, group) edge. The row must exist else
-    ValueError. Idempotent. Does NOT commit."""
-    _set_group_manager__no_commit(
-        db_session, user_id=user_id, group_id=group_id, is_manager=False
-    )
 
 
 def rename_user_group(
@@ -1201,7 +1186,7 @@ def prepare_user_group_for_deletion(db_session: Session, user_group_id: int) -> 
     _cleanup_user__user_group_relationships__no_commit(
         db_session=db_session, user_group_id=user_group_id
     )
-    _cleanup_token_rate_limit__user_group_relationships__no_commit(
+    _delete_token_rate_limits_for_group__no_commit(
         db_session=db_session, user_group_id=user_group_id
     )
     _cleanup_document_set__user_group_relationships__no_commit(
