@@ -7,7 +7,7 @@ from typing_extensions import override
 from onyx.agents.tools import ToolInvocation
 from onyx.llm.models import ToolDefinition, ToolResult
 from onyx.tools.interface import Tool
-from onyx.tools.models import ToolContext
+from onyx.tools.models import CodeModeExposure, ToolContext
 from onyx.utils.logger import setup_logger
 
 logger = setup_logger()
@@ -50,6 +50,10 @@ class DockerStatusTool(Tool):
     @property
     def id(self) -> int:
         return self._id
+
+    @property
+    def code_mode_exposure(self) -> CodeModeExposure:
+        return CodeModeExposure.IMMEDIATE
 
     @property
     def name(self) -> str:

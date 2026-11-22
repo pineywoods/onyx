@@ -1,8 +1,5 @@
 from typing import Type, Union
 
-from onyx.tools.tool_implementations.coding_agent.coding_agent_tool import (
-    CodingAgentTool,
-)
 from onyx.tools.tool_implementations.docker_status.docker_status_tool import (
     DockerStatusTool,
 )
@@ -32,7 +29,6 @@ BUILT_IN_TOOL_TYPES = Union[
     PythonTool,
     FileReaderTool,
     MemoryTool,
-    CodingAgentTool,
     DockerStatusTool,
 ]
 
@@ -45,7 +41,6 @@ BUILT_IN_TOOL_MAP: dict[str, Type[BUILT_IN_TOOL_TYPES]] = {
     PythonTool.__name__: PythonTool,
     FileReaderTool.__name__: FileReaderTool,
     MemoryTool.__name__: MemoryTool,
-    CodingAgentTool.__name__: CodingAgentTool,
     DockerStatusTool.__name__: DockerStatusTool,
 }
 
