@@ -521,7 +521,13 @@ services:
 
   nginx:
     # LOCAL-ONLY: 1.30.7 -> 1.30.9 (stable patch: nginx, openssl 3.5.10, expat, libxml2).
-    image: ${BASE_IMAGE_REGISTRY:-docker.io}/library/nginx:1.30.9-alpine
+    # LOCAL-ONLY: built locally with apk upgrade, because the upstream tag lags Alpine fixes (zlib).
+    image: onyx-local/nginx:1.30.9-alpine-apk
+    pull_policy: build
+    build:
+      dockerfile_inline: |
+        FROM docker.io/library/nginx:1.30.9-alpine
+        RUN apk upgrade --no-cache
     restart: unless-stopped
     # nginx will immediately crash with `nginx: [emerg] host not found in upstream`
     # if api_server / web_server are not up
@@ -585,7 +591,13 @@ services:
       start_period: 30s
 
   cache:
-    image: ${BASE_IMAGE_REGISTRY:-docker.io}/library/redis:7.4-alpine
+    # LOCAL-ONLY: built locally with apk upgrade, because the upstream tag lags Alpine fixes (zlib, openssl).
+    image: onyx-local/redis:7.4-alpine-apk
+    pull_policy: build
+    build:
+      dockerfile_inline: |
+        FROM docker.io/library/redis:7.4-alpine
+        RUN apk upgrade --no-cache
     restart: unless-stopped
     # DEV: To expose ports, either:
     # 1. Use docker-compose.dev.yml: docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --wait
@@ -605,7 +617,13 @@ services:
   object-store:
     # SeaweedFS behind an S3 API. Only the S3 gateway listens beyond loopback,
     # because the filer, master and volume HTTP APIs take no credentials.
-    image: ${BASE_IMAGE_REGISTRY:-docker.io}/chrislusf/seaweedfs:4.47@sha256:ce9e796f1fe6f06968f4c04bdaf8f678dad9c8acdfef3d244133d71bfa6bf882
+    # LOCAL-ONLY: built locally with apk upgrade, because the pinned image lags Alpine fixes (curl, brotli, zlib).
+    image: onyx-local/seaweedfs:4.47-apk
+    pull_policy: build
+    build:
+      dockerfile_inline: |
+        FROM docker.io/chrislusf/seaweedfs:4.47@sha256:ce9e796f1fe6f06968f4c04bdaf8f678dad9c8acdfef3d244133d71bfa6bf882
+        RUN apk upgrade --no-cache
     profiles: ["s3-filestore"]
     restart: unless-stopped
     # DEV: To expose ports, either:
@@ -761,7 +779,13 @@ services:
   # fully abused tool can only list containers. api_server talks to this over the
   # compose network via DOCKER_HOST; it never touches the raw socket itself.
   docker-socket-proxy:
-    image: tecnativa/docker-socket-proxy:v0.5.0
+    # LOCAL-ONLY: built locally with apk upgrade; v0.5.0 is the newest release and lags Alpine fixes (openssl).
+    image: onyx-local/docker-socket-proxy:v0.5.0-apk
+    pull_policy: build
+    build:
+      dockerfile_inline: |
+        FROM tecnativa/docker-socket-proxy:v0.5.0
+        RUN apk upgrade --no-cache
     restart: unless-stopped
     environment:
       - CONTAINERS=1
