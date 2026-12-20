@@ -444,7 +444,8 @@ services:
       start_period: 600s
 
   relational_db:
-    image: ${BASE_IMAGE_REGISTRY:-docker.io}/library/postgres:15.2-alpine
+    # LOCAL-ONLY: 15.2 -> 15.20 (same major, on-disk format unchanged) for openssl/Alpine CVE fixes.
+    image: ${BASE_IMAGE_REGISTRY:-docker.io}/library/postgres:15.20-alpine
     shm_size: 1g
     command: -c 'max_connections=250'
     env_file:
@@ -519,7 +520,8 @@ services:
         max-file: "6"
 
   nginx:
-    image: ${BASE_IMAGE_REGISTRY:-docker.io}/library/nginx:1.30.7-alpine
+    # LOCAL-ONLY: 1.30.7 -> 1.30.9 (stable patch: nginx, openssl 3.5.10, expat, libxml2).
+    image: ${BASE_IMAGE_REGISTRY:-docker.io}/library/nginx:1.30.9-alpine
     restart: unless-stopped
     # nginx will immediately crash with `nginx: [emerg] host not found in upstream`
     # if api_server / web_server are not up
